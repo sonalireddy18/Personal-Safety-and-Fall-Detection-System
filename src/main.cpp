@@ -1,95 +1,100 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <SPI.h>
-#include <LoRa.h>
-#include "MAX30105.h" // Required: SparkFun MAX3010x library
+#include <SPI.h>          
+#include <LoRa.h>         
+#include "MAX30105.h"           
+#include "heartRate.h"           
 
-// --- HARDWARE CONFIGURATION ---
+// --- I2C CONFIG ---
+const int I2C_SDA = 2; 
+const int I2C_SCL = 3;
 const int MPU_ADDR = 0x68; 
-const int I2C_SDA = 21; // GPIO 21 as per your hardware update
-const int I2C_SCL = 9;
 
-const int LORA_SCK = 4;
-const int LORA_MISO = 5;
-const int LORA_MOSI = 6;
-const int LORA_SS = 7;
-const int LORA_RST = 10;
-const int LORA_DIO0 = 2;
+// --- LoRa CONFIG (GPIO 1 for RST) ---
+#define SCK     4
+#define MISO    5
+#define MOSI    6
+#define SS      7
+#define RST     1   
+#define DIO0    10
+#define BAND    433E6 // Default startup band
 
-// --- SENSOR OBJECTS ---
-MAX30105 pulseSensor;
+// --- FHSS FREQUENCY ARRAY ---
+// Frequencies: 433.0 MHz, 433.5 MHz, 434.0 MHz
+const long hopFrequencies[3] = {433000000, 433500000, 434000000};
 
-// --- DETECTION LOGIC ---
-const float FALL_THRESHOLD = 0.35;   
-const float IMPACT_THRESHOLD = 2.8;  
-bool possible_fall = false;
-bool hrv_threat = false; // Multi-sensor decision flag 
+MAX30105 particleSensor;
 
-// --- COMMUNICATION LOGIC ---
-long hopping_channels[] = {433100000, 433500000, 434000000}; 
-int current_channel = 0;
+// --- FALL DETECTION THRESHOLDS ---
+const float FALL_THRESHOLD = 0.50;
+const float IMPACT_THRESHOLD = 2.20;
+const int windowTime = 800;
 
-/**
- * Function: Rhythmic RF-Beacon SOS [cite: 25]
- */
-void triggerRhythmicSOS() {
-  Serial.println("--- ACTIVATING RHYTHMIC SOS BEACON ---");
-  for (int i = 0; i < 3; i++) {
-    long freq = hopping_channels[current_channel];
-    LoRa.setFrequency(freq);
-    
-    LoRa.beginPacket();
-    LoRa.print("TEAM7_SOS_ALERT_CRITICAL"); // SOS Signal [cite: 9]
-    LoRa.endPacket();
+bool possibleFall = false;
+unsigned long warningTime = 0;
 
-    current_channel = (current_channel + 1) % 3;
-    delay(300); // Temporal-Patterned Signaling [cite: 25, 28]
-  }
-}
+// --- DUAL-SENSOR LOGIC FLAGS ---
+bool fallFlag = false;            
+bool hrvFlag = false;            
+bool threatDetected = false;
+unsigned long fallTimestamp = 0;
+const int CONFIRM_WINDOW = 20000; 
+
+// --- HRV & HEART RATE VARIABLES ---
+long lastBeat = 0;    
+long lastIBI = 0;     
+float beatAvg = 0;
+const byte RATE_SIZE = 4; 
+byte rates[RATE_SIZE]; 
+byte rateSpot = 0;
 
 void setup() {
   Serial.begin(115200);
-  delay(5000); 
-  Serial.println("\n--- DRIFT DETECTIVES: Integrated Safety Device --- ");
+  delay(3000); 
+  
+  Serial.println("\n========================================");
+  Serial.println("            DRIFT DETECTIVES            ");
+  Serial.println("        LIVE MONITORING ACTIVE          ");
+  Serial.println("========================================\n");
 
-  // 1. I2C Initialization (GPIO 21 & 9)
-  pinMode(I2C_SDA, INPUT_PULLUP); 
-  pinMode(I2C_SCL, INPUT_PULLUP); 
+  // --- LoRa INITIALIZATION ---
+  SPI.begin(SCK, MISO, MOSI, SS);
+  LoRa.setPins(SS, RST, DIO0);
+  
+  Serial.print("LoRa Status: ");
+  if (!LoRa.begin(BAND)) {
+    Serial.println("[ ERROR ] LoRa Init Failed.");
+  } else {
+    Serial.println("[ ONLINE ] LoRa 433MHz Active.");
+  }
+
   Wire.begin(I2C_SDA, I2C_SCL);
-  Wire.setClock(100000); 
-  delay(500);
+  Wire.setClock(400000); 
 
-  // 2. MPU6050 Setup
   Wire.beginTransmission(MPU_ADDR);
-  Wire.write(0x6B); 
-  Wire.write(0);    
-  if (Wire.endTransmission() != 0) {
-    Serial.println("CRITICAL: MPU6050 Missing!");
-    while(1);
+  if (Wire.endTransmission() == 0) {
+    Serial.println("STATUS: [ ONLINE ] MPU6050 Active.");
+    Wire.beginTransmission(MPU_ADDR);
+    Wire.write(0x6B);
+    Wire.write(0);
+    Wire.endTransmission();
+  } else {
+    Serial.println("STATUS: [ ERROR ] MPU6050 NOT FOUND.");
   }
-  Serial.println("MPU6050: ONLINE.");
 
-  // 3. MAX30102 HRV Setup [cite: 16, 41]
-  if (!pulseSensor.begin(Wire, I2C_SPEED_FAST)) {
-    Serial.println("CRITICAL: MAX30102 Missing!");
-    while(1);
+  if (!particleSensor.begin(Wire, I2C_SPEED_FAST)) {
+    Serial.println("STATUS: [ ERROR ] MAX30102 NOT FOUND.");
+    while(1); 
   }
-  pulseSensor.setup(); // Configures sensor for heart rate/HRV monitoring [cite: 18]
-  Serial.println("MAX30102: ONLINE.");
+  Serial.println("STATUS: [ ONLINE ] MAX30102 Active.");
 
-  // 4. LoRa Initialization
-  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
-  if (!LoRa.begin(433E6)) {
-    Serial.println("CRITICAL: LoRa Module failed!");
-    while (1);
-  }
-  LoRa.setSyncWord(0x12); 
-  LoRa.setTxPower(17); 
-  Serial.println("LoRa: ONLINE.");
+  particleSensor.setup(); 
+  particleSensor.setPulseAmplitudeRed(0x0A); 
+  particleSensor.setPulseAmplitudeIR(0x0A); 
 }
 
 void loop() {
-  // --- PART A: Motion & Fall Detection [cite: 20, 52] ---
+  // --- PART 1: FALL DETECTION ---
   Wire.beginTransmission(MPU_ADDR);
   Wire.write(0x3B); 
   Wire.endTransmission(false);
@@ -99,42 +104,115 @@ void loop() {
     int16_t rawX = (Wire.read() << 8) | Wire.read();
     int16_t rawY = (Wire.read() << 8) | Wire.read();
     int16_t rawZ = (Wire.read() << 8) | Wire.read();
+
     float ax = rawX / 16384.0;
     float ay = rawY / 16384.0;
     float az = rawZ / 16384.0;
     float total_g = sqrt(ax*ax + ay*ay + az*az);
 
-    if (total_g < FALL_THRESHOLD) {
-      possible_fall = true;
+    if (total_g < FALL_THRESHOLD && !possibleFall) {
+      possibleFall = true;
+      warningTime = millis();
+      if(!threatDetected) Serial.println(">> Warning: Unusual motion...");
+    }
+
+    if (possibleFall) {
+      if (total_g > IMPACT_THRESHOLD) {
+        if(!threatDetected) {
+          Serial.println("----------------------------------------");
+          Serial.println("!!! IMPACT DETECTED: WAITING FOR VITALS !!!");
+          Serial.println("----------------------------------------");
+        }
+        fallFlag = true;
+        fallTimestamp = millis();
+        possibleFall = false; 
+        delay(500); 
+      } 
+      else if (millis() - warningTime > windowTime) {
+        possibleFall = false;
+      }
     }
   }
 
-  // --- PART B: HRV & Heart Rate Monitoring [cite: 41, 42] ---
-  long irValue = pulseSensor.getIR();
-  
-  // Logic: Detect if heart rate is extremely low/abnormal (possible unconsciousness) [cite: 45, 50]
-  // or sudden spikes indicating fear/panic.
-  if (irValue > 50000) { // Finger detected
-      // For testing: simulate threat if IR value deviates from stable range
-      // In production, use HRV algorithm here.
-      if (irValue < 70000 || irValue > 120000) { 
-          hrv_threat = true; 
-      } else {
-          hrv_threat = false;
-      }
+  // --- PART 2: HRV & PULSE PROCESSING ---
+  long irValue = particleSensor.getIR();
+
+  if (!threatDetected) {
+    Serial.print(">IR_Signal:"); 
+    Serial.print(irValue);
+    Serial.println("|g"); 
   }
 
-  // --- PART C: Multi-Sensor Decision Loop [cite: 65, 68] ---
-  // SOS triggers ONLY if motion impact occurs AND HRV signals danger
-  if (possible_fall && hrv_threat) {
-    Serial.println("!!! MULTI-SENSOR THREAT CONFIRMED !!!");
-    triggerRhythmicSOS(); 
+  if (irValue > 30000) { 
+    hrvFlag = true; 
     
-    // Reset flags and enter cooldown
-    possible_fall = false; 
-    hrv_threat = false;
-    delay(10000); 
+    if (checkForBeat(irValue) == true) {
+      long delta = millis() - lastBeat; 
+      lastBeat = millis();
+      float beatsPerMinute = 60 / (delta / 1000.0);
+
+      if (beatsPerMinute < 255 && beatsPerMinute > 20) {
+        rates[rateSpot++] = (byte)beatsPerMinute;
+        rateSpot %= RATE_SIZE;
+        beatAvg = 0;
+        for (byte x = 0 ; x < RATE_SIZE ; x++) beatAvg += rates[x];
+        beatAvg /= RATE_SIZE;
+
+        if (!threatDetected) {
+          Serial.print(">BPM:"); Serial.print(beatAvg); Serial.println("|g");
+        }
+      }
+    }
+  } else {
+    hrvFlag = false; 
   }
 
-  delay(150); // Feedback loop frequency [cite: 40, 58]
+  // --- PART 3: DUAL-SENSOR EMERGENCY LOGIC (WITH FHSS HOPPING) ---
+  if (fallFlag && hrvFlag) {
+    if (!threatDetected) {
+      threatDetected = true; 
+      Serial.println("\n************************************************");
+      Serial.println("!! EMERGENCY DETECTED: DUAL SENSOR CONFIRMED !!");
+      Serial.println("STATUS: INITIATING FREQUENCY HOPPING (FHSS) SOS...");
+      Serial.println("************************************************\n");
+    }
+
+    // Loop through our 3 frequencies for the burst
+    for(int i = 0; i < 3; i++) {
+      // 1. Physically retune the radio
+      LoRa.setFrequency(hopFrequencies[i]);
+      
+      // 2. Print the proof for the professor
+      Serial.print(">> Transmitting Pulse ");
+      Serial.print(i + 1);
+      Serial.print(" | Tuned Freq: ");
+      Serial.print(hopFrequencies[i] / 1000000.0, 1); // Prints nice format like "433.5"
+      Serial.println(" MHz");
+
+      // 3. Send the data packet
+      LoRa.beginPacket();
+      LoRa.print("SOS ALERT:\nname: HARINI | phno: 9999999999 | is in emergency!\nperson in danger!\nperson within 2-3km!");
+      LoRa.endPacket();
+      
+      // 4. Temporal rhythmic delay
+      if (i < 2) {
+          delay(200); // 200ms gap between rapid pulses
+      } else {
+          delay(1000); // 1-second gap before repeating the whole burst
+      }
+    }
+    
+    // Reset radio back to default frequency so the loop starts clean
+    LoRa.setFrequency(BAND);
+  }
+
+  if (fallFlag && (millis() - fallTimestamp > CONFIRM_WINDOW)) {
+    if (threatDetected) {
+        Serial.println("\n>> System: Confirm Window Expired. Resetting to Live Monitoring...");
+    }
+    fallFlag = false;
+    threatDetected = false; 
+  }
+
+  delay(20); 
 }
