@@ -10,7 +10,7 @@ const int I2C_SDA = 2;
 const int I2C_SCL = 3;
 const int MPU_ADDR = 0x68; 
 
-// --- LoRa CONFIG (GPIO 1 for RST) ---
+// --- LoRa CONFIG (ESP32-C3 SuperMini) ---
 #define SCK     4
 #define MISO    5
 #define MOSI    6
@@ -19,9 +19,9 @@ const int MPU_ADDR = 0x68;
 #define DIO0    10
 #define BAND    433E6 // Default startup band
 
-// --- FHSS FREQUENCY ARRAY ---
-// Frequencies: 433.0 MHz, 433.5 MHz, 434.0 MHz
-const long hopFrequencies[3] = {433000000, 433500000, 434000000};
+// --- FHSS FREQUENCY ARRAY (Tight grouping for demo bleed-over) ---
+// Frequencies: 433.0 MHz, 433.1 MHz, 433.2 MHz
+const long hopFrequencies[3] = {433000000, 433400000, 433800000};
 
 MAX30105 particleSensor;
 
@@ -119,7 +119,7 @@ void loop() {
     if (possibleFall) {
       if (total_g > IMPACT_THRESHOLD) {
         if(!threatDetected) {
-          Serial.println("----------------------------------------");
+          Serial.println("-------------------------------------tu---");
           Serial.println("!!! IMPACT DETECTED: WAITING FOR VITALS !!!");
           Serial.println("----------------------------------------");
         }
@@ -167,7 +167,7 @@ void loop() {
     hrvFlag = false; 
   }
 
-  // --- PART 3: DUAL-SENSOR EMERGENCY LOGIC (WITH FHSS HOPPING) ---
+  // --- PART 3: DUAL-SENSOR EMERGENCY LOGIC (PROFESSIONAL FHSS PAYLOAD) ---
   if (fallFlag && hrvFlag) {
     if (!threatDetected) {
       threatDetected = true; 
@@ -177,28 +177,41 @@ void loop() {
       Serial.println("************************************************\n");
     }
 
-    // Loop through our 3 frequencies for the burst
+    // Loop through our 3 frequencies for the 3-pulse burst
     for(int i = 0; i < 3; i++) {
       // 1. Physically retune the radio
       LoRa.setFrequency(hopFrequencies[i]);
       
-      // 2. Print the proof for the professor
+      // Calculate the current frequency in MHz for the payload text
+      float currentFreqMHz = hopFrequencies[i] / 1000000.0;
+      
+      // Print the proof for the professor on the transmitter's terminal
       Serial.print(">> Transmitting Pulse ");
       Serial.print(i + 1);
       Serial.print(" | Tuned Freq: ");
-      Serial.print(hopFrequencies[i] / 1000000.0, 1); // Prints nice format like "433.5"
+      Serial.print(currentFreqMHz, 1); 
       Serial.println(" MHz");
+
+      // 2. Build the highly professional, data-dense SOS Payload (No UI borders here!)
+      String emergencyPayload = "[ DRIFT DETECTIVES ALARM ]\n";
+      emergencyPayload += "LVL  : CRITICAL (TIER 1)\n";
+      emergencyPayload += "TYPE : KINEMATIC IMPACT + HRV DROP\n";
+      emergencyPayload += "UID  : HARINI (DD-001)\n";
+      emergencyPayload += "TEL  : +91-9999999999\n";
+      emergencyPayload += "LOC  : ZONE A (2-3 KM)\n";
+      emergencyPayload += "FREQ : " + String(currentFreqMHz, 1) + " MHz [FHSS]\n";
+      emergencyPayload += "CMD  : >> DISPATCH PARAMEDICS <<";
 
       // 3. Send the data packet
       LoRa.beginPacket();
-      LoRa.print("SOS ALERT:\nname: HARINI | phno: 9999999999 | is in emergency!\nperson in danger!\nperson within 2-3km!");
+      LoRa.print(emergencyPayload);
       LoRa.endPacket();
       
-      // 4. Temporal rhythmic delay
+      // 4. Temporal rhythmic delay (200ms gap between rapid pulses, 1sec end gap)
       if (i < 2) {
-          delay(200); // 200ms gap between rapid pulses
+          delay(200); 
       } else {
-          delay(1000); // 1-second gap before repeating the whole burst
+          delay(1000); 
       }
     }
     
@@ -206,6 +219,7 @@ void loop() {
     LoRa.setFrequency(BAND);
   }
 
+  // Reset the emergency flags if the confirmation window expires
   if (fallFlag && (millis() - fallTimestamp > CONFIRM_WINDOW)) {
     if (threatDetected) {
         Serial.println("\n>> System: Confirm Window Expired. Resetting to Live Monitoring...");
