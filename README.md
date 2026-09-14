@@ -1,4 +1,4 @@
-# Personal Safety Device
+# Personal Safety and Fall Detection System
 
 ## Overview
 
